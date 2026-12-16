@@ -14,10 +14,37 @@ enum YtDlp {
 
     static var isAvailable: Bool { binary != nil }
 
+    /// 新版 yt-dlp 解 YouTube 签名需要 JS 运行时，只有显式传入才会用；
+    /// 找不到 node 时不传，交给 yt-dlp 自己的默认行为。
+    static var jsRuntimeArgs: [String] {
+        let candidates = ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
+        guard let node = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }),
+              let resolved = resolveExecutable(URL(fileURLWithPath: node)) else { return [] }
+        return ["--js-runtimes", "node:\(resolved.path)"]
+    }
+
+    /// 解析符号链接（/opt/homebrew/bin/node 是 Cellar 里的软链）
+    private static func resolveExecutable(_ url: URL) -> URL? {
+        var current = url
+        for _ in 0..<8 {
+            guard let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: current.path) else {
+                return current
+            }
+            current = URL(fileURLWithPath: destination, relativeTo: current.deletingLastPathComponent())
+                .standardizedFileURL
+        }
+        return current
+    }
+
+    /// YouTube 默认客户端里的 tv_simply 在部分网络下直接返回「视频不可用」，
+    /// 这里排除它，其余客户端保持默认。其他站点不受影响。
+    private static let extractorArgs = ["--extractor-args", "youtube:player_client=default,-tv_simply"]
+
     static func metadata(_ url: URL, cookiesFrom browser: String?) async throws -> Metadata {
         guard let exe = binary else { throw V2AError.message("缺少 yt-dlp") }
         let args = ["--no-playlist", "--skip-download", "--no-warnings", "--no-progress",
-                    "--print", "%(.{title,duration,thumbnail,uploader})j", url.absoluteString]
+                    "--print", "%(.{title,duration,thumbnail,uploader})j"] + jsRuntimeArgs
+            + extractorArgs + [url.absoluteString]
         var fullArgs = args
         if let browser { fullArgs += ["--cookies-from-browser", browser] }
         let result = try await Proc.run(exe, fullArgs)
@@ -49,7 +76,7 @@ enum YtDlp {
         guard let exe = binary else { throw V2AError.message("缺少 yt-dlp") }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
-        var args = ["--no-playlist", "--newline", "--no-warnings"]
+        var args = ["--no-playlist", "--newline", "--no-warnings"] + jsRuntimeArgs + extractorArgs
         if audioOnly {
             // ba = bestaudio，B 站有 Hi-Res 时会选到 30251 FLAC
             args += ["-f", "ba/b"]
